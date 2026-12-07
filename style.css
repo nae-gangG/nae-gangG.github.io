@@ -6,6 +6,11 @@
   --burgundy: rgb(128, 0, 32);           /* #800020 */
   --burgundy-dark: #5C0016;
 
+  /* 이번 주만 추가 일정용 채도 차이 컬러 (실선 테두리 유지) */
+  --once-a-bg: #F28B9C;
+  --once-b-bg: #C43657;
+  --once-b-border: #800020;
+
   /* 생리 주기 상태별 컬러 */
   --period-bg: #FAD2D8;
   --period-border: #800020;
@@ -1082,7 +1087,7 @@ input:focus {
 }
 
 .box-a { background: var(--blush-pink); border: 1.5px solid var(--burgundy); }
-.box-b { background: rgba(128, 0, 32, 0.85); }
+.box-b { background: rgba(128, 0, 32, 0.92); }
 .box-free { background: rgba(244, 194, 194, 0.3); border: 1.5px dashed var(--burgundy); }
 
 .box-period { background: var(--period-bg); border: 1.5px solid var(--period-border); }
@@ -1090,16 +1095,20 @@ input:focus {
 .box-ovulation { background: var(--ovulation-bg); border: 1.5px solid var(--ovulation-border); }
 .box-pms { background: var(--pms-bg); border: 1.5px solid var(--pms-border); }
 
+/* 시간표 왼쪽 바깥의 '>' 마커가 잘리지 않도록 여백과 visible 허용 */
 .timetable-scroll {
   width: 100%;
-  overflow-x: hidden;
+  overflow: visible;
+  padding-left: 10px;
+  margin-left: -10px;
 }
 
 .timetable {
+  position: relative;
   width: 100%;
   border: 1.5px solid var(--border-color);
   border-radius: 12px;
-  overflow: hidden;
+  overflow: visible;
   background: #FFFFFF;
 }
 
@@ -1113,6 +1122,9 @@ input:focus {
 .tt-header-row {
   background: var(--blush-pink-light);
   border-bottom: 1px solid var(--border-color);
+  border-top-left-radius: 10.5px;
+  border-top-right-radius: 10.5px;
+  overflow: hidden;
 }
 
 .tt-time-col-header,
@@ -1189,9 +1201,16 @@ input:focus {
   border: 1.5px solid var(--pms-border);
 }
 
+.tt-body {
+  position: relative;
+  border-bottom-left-radius: 10.5px;
+  border-bottom-right-radius: 10.5px;
+}
+
 .tt-time-col {
   border-right: 1px solid var(--border-color);
   background: #FFFDFD;
+  border-bottom-left-radius: 10.5px;
 }
 
 .tt-time-label {
@@ -1206,6 +1225,10 @@ input:focus {
   padding-top: 3px;
 }
 
+.tt-time-label:last-child {
+  border-bottom: none;
+}
+
 .tt-day-col {
   position: relative;
   border-right: 1px solid var(--border-color);
@@ -1213,9 +1236,44 @@ input:focus {
   background-size: 100% var(--hour-height);
 }
 
-.tt-day-col:last-child { border-right: none; }
+.tt-day-col:last-child {
+  border-right: none;
+  border-bottom-right-radius: 10.5px;
+}
 
-/* 개인 스케줄 블록 */
+/* ==========================================
+   대한민국 실시간 현재 시간 가로 점선 & 왼쪽 끝 '>' 마커
+========================================== */
+.tt-current-time-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1.5px dashed rgba(128, 0, 32, 0.72);
+  z-index: 4;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.tt-time-marker {
+  position: absolute;
+  left: -11px;
+  top: 50%;
+  transform: translateY(-54%);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--burgundy);
+  background: var(--bg-card);
+  padding: 0 1px;
+  letter-spacing: -0.05em;
+}
+
+/* ==========================================
+   개인 스케줄 블록
+   - 원래 크기(좌/우 절반) 그대로 유지하며 겹침 허용
+   - 고정 vs 이번 주만 추가는 채도 차이 + 실선 테두리로 구분
+========================================== */
 .tt-block {
   position: absolute;
   top: 0;
@@ -1232,22 +1290,51 @@ input:focus {
   box-shadow: 0 4px 10px rgba(128, 0, 32, 0.22);
 }
 
+/* A 사용자(강쥐) 고정 시간표 */
 .tt-block.block-a {
-  left: 2px;
-  width: calc(50% - 3px);
+  left: 1px;
+  width: calc(50% - 1.5px);
   background: var(--blush-pink);
   border: 1.5px solid var(--burgundy);
 }
 
-.tt-block.block-b {
-  left: calc(50% + 1px);
-  width: calc(50% - 3px);
-  background: rgba(128, 0, 32, 0.88);
+/* A 사용자(강쥐) 이번 주만 추가: 채도 차이 + 실선 테두리 */
+.tt-block.block-a.block-once {
+  background: var(--once-a-bg);
   border: 1.5px solid var(--burgundy);
 }
 
-.tt-block.block-once {
-  border-style: dashed;
+/* B 사용자(승이) 고정 시간표 */
+.tt-block.block-b {
+  left: calc(50% + 0.5px);
+  width: calc(50% - 1.5px);
+  background: rgba(128, 0, 32, 0.92);
+  border: 1.5px solid var(--burgundy-dark);
+}
+
+/* B 사용자(승이) 이번 주만 추가: 채도 차이 + 실선 테두리 */
+.tt-block.block-b.block-once {
+  background: var(--once-b-bg);
+  border: 1.5px solid var(--once-b-border);
+}
+
+/* 메모가 저장된 블록 우측 상단의 작은 점 표시 (텍스트 없음) */
+.tt-block.has-memo::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+}
+
+.tt-block.block-a.has-memo::after {
+  background: var(--burgundy);
+}
+
+.tt-block.block-b.has-memo::after {
+  background: #FFF9FA;
 }
 
 /* 도출된 공통 공강 구간 ('공강'만 표시) */
@@ -1284,28 +1371,8 @@ input:focus {
   line-height: 1;
 }
 
-/* 서브 서비스 페이지 공통 플레이스홀더 */
-.service-placeholder-card {
-  text-align: center;
-  padding: 48px 20px;
-  margin-top: 20px;
-}
-
-.service-placeholder-card h2 {
-  font-size: 20px;
-  font-weight: 800;
-  color: var(--burgundy);
-  margin-bottom: 8px;
-}
-
-.service-placeholder-card p {
-  font-size: 14px;
-  color: var(--text-muted);
-  margin-bottom: 20px;
-}
-
 /* ==========================================
-   모달 & 스케줄 정보 상세 카드 & 패치 노트 모달
+   모달 & 스케줄 정보 상세 카드 & 인라인 메모 UI
 ========================================== */
 .modal-backdrop {
   position: fixed;
@@ -1386,6 +1453,80 @@ input:focus {
   margin-top: 2px;
 }
 
+/* 스케줄 정보 창 내 짧은 메모 영역 */
+.schedule-memo-row {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schedule-memo-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.btn-memo-toggle {
+  background: #FFFFFF;
+  color: var(--burgundy);
+  border: 1px solid var(--blush-pink);
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.btn-memo-toggle:hover,
+.btn-memo-toggle:active {
+  background: var(--blush-pink-soft);
+  border-color: var(--burgundy);
+}
+
+.schedule-memo-text {
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  background: #FFFFFF;
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
+  padding: 7px 10px;
+  word-break: break-word;
+}
+
+.schedule-memo-editor {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.schedule-memo-editor input[type="text"] {
+  flex: 1;
+  padding: 7px 10px;
+  font-size: 13px;
+  border-radius: 9px;
+  background: #FFFFFF;
+}
+
+.btn-memo-save {
+  background: var(--burgundy);
+  color: #FFFFFF;
+  border: none;
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .info-user-badge {
   display: inline-flex;
   align-items: center;
@@ -1414,7 +1555,6 @@ input:focus {
   margin-top: 4px;
 }
 
-/* 스케줄 정보 모달: 삭제하기(좌) - 취소(우) 버튼 간격 기존 8px -> 13px(+5px) */
 .confirm-modal-actions {
   gap: 13px;
 }

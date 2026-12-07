@@ -25,10 +25,22 @@ const HEARTBEAT_INTERVAL_MS = 12000;
 // 사이트 패치 노트 기록 (새로운 업데이트마다 맨 위에 추가)
 const PATCH_NOTES = [
   {
+    version: "v1.4",
+    date: "2026. 12. 07.",
+    title: "스케줄 메모 추가 & 시간표 개선",
+    latest: true,
+    items: [
+      "등록된 일정의 '스케줄 정보' 창에서 짧은 메모를 남기고 실시간으로 공유하는 기능 추가",
+      "고정 시간표와 이번 주만 추가 일정이 겹쳐도 원래 크기대로 겹쳐 등록되도록 개선 및 채도 차이로 구분",
+      "현재 주에서 고정 시간표를 삭제해도 이전 주 기록은 그대로 유지되도록 개선",
+      "대한민국 표준시(KST) 기준 현재 시간을 나타내는 가로 점선 및 '>' 마커 표시 추가"
+    ]
+  },
+  {
     version: "v1.3",
     date: "2026. 11. 16.",
     title: "'기다림의 노트' 추가",
-    latest: true,
+    latest: false,
     items: [
       "기다리는 시간 측정 및 그림판 기능 추가",
       "볼펜·형광펜·지우개 도구 및 3단계 굵기, 색상 팔레트, 실행 취소(Undo/Redo) 지원",
@@ -40,7 +52,7 @@ const PATCH_NOTES = [
     version: "v1.2",
     date: "2026. 11. 16.",
     title: "스케줄러 편의성 개선 & 되돌리기(Undo) 추가",
-    latest: true,
+    latest: false,
     items: [
       "일정 마감 시간 선택 범위를 기존 22:00에서 23:00까지 확장",
       "주간 이동 화살표(◀/▶)로 다른 주로 넘어간 상태에서 '이번 주에만 등록' 클릭 시 해당 주에 일정이 등록되도록 개선",
@@ -230,6 +242,11 @@ function init() {
   }
   renderAll();
   initPwaSupport();
+
+  if (isSchedulerPage) {
+    // 대한민국 실시간 현재 시간 가로 점선 주기적 갱신 (15초마다)
+    setInterval(updateCurrentTimeLine, 15000);
+  }
 }
 
 // ==========================================
@@ -412,9 +429,11 @@ function bindCommonEvents() {
   });
   window.addEventListener("focus", () => {
     sendPresenceHeartbeat(true);
+    if (isSchedulerPage) updateCurrentTimeLine();
   });
   window.addEventListener("pageshow", () => {
     sendPresenceHeartbeat(true);
+    if (isSchedulerPage) updateCurrentTimeLine();
   });
 
   window.addEventListener("resize", () => {
@@ -520,6 +539,7 @@ function initPresenceTracking() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       sendPresenceHeartbeat(true);
+      if (isSchedulerPage) updateCurrentTimeLine();
     } else {
       sendPresenceHeartbeat(false);
     }
@@ -590,6 +610,22 @@ function initDataSync() {
           updateSyncBadgeUI();
         }
       );
+
+      // 메인 화면에 있을 때도 '기다림의 노트' 상태를 캐시에 미리 동기화
+      const noteDocRef = doc(db, "couple_space", "waiting_note_v1");
+      onSnapshot(noteDocRef, (noteSnap) => {
+        if (noteSnap.exists()) {
+          const noteData = noteSnap.data();
+          localStorage.setItem(
+            "gangjwi_seungyi_waiting_note_v2",
+            JSON.stringify({
+              waitingCounts: noteData.waitingCounts || { A: 0, B: 0 },
+              activeDrawing: noteData.activeDrawing || null,
+              sharedNote: noteData.sharedNote || null
+            })
+          );
+        }
+      });
 
       initPresenceTracking();
       return;
@@ -759,7 +795,6 @@ function bindSchedulerEvents() {
     handleAddSchedule("this_week");
   });
 
-  // 되돌리기 버튼 클릭 이벤트 및 Ctrl+Z / Cmd+Z 단축키 지원
   if (btnUndo) {
     btnUndo.addEventListener("click", handleUndo);
   }
@@ -848,8 +883,34 @@ function setSelectedUser(user) {
 }
 
 // ==========================================
-// 날짜 및 생리 주기 계산 유틸리티
+// 대한민국(KST) 실시간 시각 & 날짜 유틸리티
 // ==========================================
+function getKoreaNow() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).formatToParts(now);
+
+  const map = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+
+  const hour = Number(map.hour === "24" ? 0 : map.hour);
+  const minute = Number(map.minute);
+  const second = Number(map.second);
+  const ymd = `${map.year}-${map.month}-${map.day}`;
+
+  return { hour, minute, second, ymd };
+}
+
 function parseDateYMD(ymdStr) {
   const [y, m, d] = ymdStr.split("-").map(Number);
   return new Date(y, m - 1, d);
@@ -879,7 +940,8 @@ function diffDays(dateA, dateB) {
 }
 
 function getWeekDates(weekOffset = 0) {
-  const today = new Date();
+  const kst = getKoreaNow();
+  const today = parseDateYMD(kst.ymd);
   const currentDay = today.getDay();
   const diffToMonday = currentDay === 0 ? -6 : 1 - currentDay;
   const monday = addDays(today, diffToMonday + weekOffset * 7);
@@ -891,7 +953,6 @@ function getWeekDates(weekOffset = 0) {
   return days;
 }
 
-// 현재 화면에서 보고 있는 주(currentWeekOffset 반영)의 월요일 날짜 Key 반환
 function getViewedWeekKey() {
   const viewedMonday = getWeekDates(currentWeekOffset)[0];
   return formatDateYMD(viewedMonday);
@@ -949,7 +1010,7 @@ function getUpcomingCycles(count = 6) {
   if (!lastStartDate) return [];
 
   const baseStart = parseDateYMD(lastStartDate);
-  const today = new Date();
+  const today = parseDateYMD(getKoreaNow().ymd);
   const totalDiff = diffDays(today, baseStart);
   const startCycleIndex = Math.max(0, Math.floor(totalDiff / cycleLength));
 
@@ -974,7 +1035,7 @@ function getUpcomingCycles(count = 6) {
 }
 
 // ==========================================
-// 고정 스케줄 & 선택된 주 스케줄 등록/필터링 로직
+// 고정 스케줄 & 선택된 주 스케줄 등록/삭제(이전 주 보존)/필터링
 // ==========================================
 function timeToMinutes(timeStr) {
   const [h, m] = timeStr.split(":").map(Number);
@@ -1008,7 +1069,7 @@ function handleAddSchedule(mode = "fixed") {
     return;
   }
 
-  // 다른 주로 이동한 상태에서 '이번 주에만 등록' 클릭 시 현재 보고 있는 그 주에 등록
+  // 고정 시간표와 이번 주만 추가 시간표가 시간대가 겹쳐도 자유롭게 추가 가능
   const weekKey = mode === "this_week" ? getViewedWeekKey() : null;
 
   const newEntry = {
@@ -1018,10 +1079,10 @@ function handleAddSchedule(mode = "fixed") {
     start,
     end,
     location,
+    memo: "",
     weekKey
   };
 
-  // 작업 전 스냅샷 저장 (되돌리기 지원)
   saveUndoSnapshot();
 
   state.schedules.push(newEntry);
@@ -1031,19 +1092,44 @@ function handleAddSchedule(mode = "fixed") {
   renderAll();
 }
 
-function deleteSchedule(id) {
-  // 삭제 전 스냅샷 저장 (되돌리기 지원)
+function deleteSchedule(id, viewedWeekKey) {
   saveUndoSnapshot();
 
-  state.schedules = state.schedules.filter((item) => item.id !== id);
+  const target = state.schedules.find((item) => item.id === id);
+  if (!target) return;
+
+  if (!target.weekKey && viewedWeekKey) {
+    // 현재 주에서 고정 시간표를 삭제해도 이전 주 기록은 남도록 삭제 시작 주만 기록
+    target.deletedFromWeekKey = viewedWeekKey;
+  } else {
+    state.schedules = state.schedules.filter((item) => item.id !== id);
+  }
+
+  saveData();
+  renderAll();
+}
+
+function updateScheduleMemo(id, memoText) {
+  const target = state.schedules.find((item) => item.id === id);
+  if (!target) return;
+
+  saveUndoSnapshot();
+  target.memo = memoText.trim().slice(0, 50);
   saveData();
   renderAll();
 }
 
 function getSchedulesForWeek(day, viewedWeekKey) {
-  return state.schedules.filter(
-    (s) => s.day === day && (!s.weekKey || s.weekKey === viewedWeekKey)
-  );
+  return state.schedules.filter((s) => {
+    if (s.day !== day) return false;
+    if (s.weekKey) {
+      return s.weekKey === viewedWeekKey;
+    }
+    if (s.deletedFromWeekKey && viewedWeekKey >= s.deletedFromWeekKey) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function deriveFreeSlotsForDay(day, viewedWeekKey) {
@@ -1125,7 +1211,7 @@ function renderProfileNames() {
 }
 
 function renderWeeklyCycleSection(weekDates) {
-  const today = new Date();
+  const today = parseDateYMD(getKoreaNow().ymd);
   const { lastStartDate, cycleLength } = state.cycleConfig;
   const baseStart = parseDateYMD(lastStartDate);
   const diff = diffDays(today, baseStart);
@@ -1184,7 +1270,7 @@ function renderMonthlyCalendar() {
   const firstDay = new Date(calYear, calMonth, 1);
   const startDayOfWeek = firstDay.getDay();
   const gridStartDate = addDays(firstDay, -startDayOfWeek);
-  const todayYMD = formatDateYMD(new Date());
+  const todayYMD = getKoreaNow().ymd;
 
   let html = "";
   for (let i = 0; i < 42; i++) {
@@ -1294,7 +1380,17 @@ function renderTimetable(weekDates) {
       })
       .join("");
 
-    const blocksHtml = daySchedules
+    // 원래 크기(절반 너비) 그대로 겹치되, 긴 일정 아래에 짧은 일정(및 동일 시간대 이번 주만 추가 일정)이 위로 올라오도록 정렬
+    const sortedSchedules = [...daySchedules].sort((a, b) => {
+      const durA = timeToMinutes(a.end) - timeToMinutes(a.start);
+      const durB = timeToMinutes(b.end) - timeToMinutes(b.start);
+      if (durA !== durB) return durB - durA;
+      const onceA = a.weekKey ? 1 : 0;
+      const onceB = b.weekKey ? 1 : 0;
+      return onceA - onceB;
+    });
+
+    const blocksHtml = sortedSchedules
       .map((item) => {
         const startOffsetMin = timeToMinutes(item.start) - START_HOUR * 60;
         const durationMin = timeToMinutes(item.end) - timeToMinutes(item.start);
@@ -1302,10 +1398,11 @@ function renderTimetable(weekDates) {
         const heightPx = (durationMin / 60) * hourHeight;
         const blockClass = item.user === "A" ? "block-a" : "block-b";
         const onceClass = item.weekKey ? "block-once" : "";
+        const memoClass = item.memo && item.memo.trim() !== "" ? "has-memo" : "";
 
         return `
           <div
-            class="tt-block ${blockClass} ${onceClass}"
+            class="tt-block ${blockClass} ${onceClass} ${memoClass}"
             style="top:${topPx}px; height:${heightPx}px;"
             data-id="${item.id}"
           ></div>
@@ -1316,49 +1413,153 @@ function renderTimetable(weekDates) {
     daysHtml += `<div class="tt-day-col" style="height:${colHeight}px">${freeHtml}${blocksHtml}</div>`;
   }
 
-  timetableBodyEl.innerHTML = timeColHtml + daysHtml;
+  // 대한민국 표준시(KST) 기준 현재 시간 가로 점선 + 왼쪽 바깥 '>' 마커 요소 포함
+  const timeLineHtml = `<div id="tt-current-time-line" class="tt-current-time-line hidden"><span class="tt-time-marker" aria-hidden="true">&gt;</span></div>`;
 
-  // 블록 클릭 시 '스케줄 정보' 모달 표시
+  timetableBodyEl.innerHTML = timeColHtml + daysHtml + timeLineHtml;
+  updateCurrentTimeLine(weekDates);
+
+  // 블록 클릭 시 '스케줄 정보' 모달 표시 (인라인 메모 추가/수정 포함)
   timetableBodyEl.querySelectorAll(".tt-block").forEach((block) => {
     block.addEventListener("click", () => {
       const targetId = block.dataset.id;
-      const targetItem = state.schedules.find((s) => s.id === targetId);
-      if (!targetItem) return;
-
-      const userName = targetItem.user === "A" ? state.profiles.A : state.profiles.B;
-      const userBadgeClass = targetItem.user === "A" ? "user-a" : "user-b";
-      const typeLabel = targetItem.weekKey
-        ? `${startLabel}~${endLabel} 주간에만 등록된 일정`
-        : "매주 고정 일정";
-
-      const infoHtml = `
-        <div class="schedule-info-card">
-          <div class="schedule-info-row">
-            <span class="schedule-info-label">등록자</span>
-            <span class="info-user-badge ${userBadgeClass}">${escapeHtml(userName)}</span>
-          </div>
-          <div class="schedule-info-row">
-            <span class="schedule-info-label">시간대</span>
-            <span class="schedule-info-value">
-              ${SHORT_DAYS[targetItem.day]}요일 ${targetItem.start} ~ ${targetItem.end}
-              <span class="schedule-info-sub">${typeLabel}</span>
-            </span>
-          </div>
-          <div class="schedule-info-row">
-            <span class="schedule-info-label">장소 · 내용</span>
-            <span class="schedule-info-value">${escapeHtml(targetItem.location)}</span>
-          </div>
-        </div>
-      `;
-
-      openConfirmModal({
-        title: "스케줄 정보",
-        bodyHtml: infoHtml,
-        okText: "삭제하기",
-        onConfirm: () => deleteSchedule(targetId)
-      });
+      openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey);
     });
   });
+}
+
+// 대한민국(Asia/Seoul) 실시간 현재 시간 가로 점선 위치 계산 및 표시 (09:00 ~ 23:00)
+function updateCurrentTimeLine(precomputedWeekDates = null) {
+  const lineEl = document.getElementById("tt-current-time-line");
+  if (!lineEl) return;
+
+  const kst = getKoreaNow();
+  const weekDates = precomputedWeekDates || getWeekDates(currentWeekOffset);
+  const isTodayInViewedWeek = weekDates.some((d) => formatDateYMD(d) === kst.ymd);
+
+  const currentTotalMin = kst.hour * 60 + kst.minute + kst.second / 60;
+  const startTotalMin = START_HOUR * 60; // 09:00 (540분)
+  const endTotalMin = END_HOUR * 60;     // 23:00 (1380분)
+
+  if (!isTodayInViewedWeek || currentTotalMin < startTotalMin || currentTotalMin > endTotalMin) {
+    lineEl.classList.add("hidden");
+    return;
+  }
+
+  const hourHeight = getHourHeight();
+  const topPx = ((currentTotalMin - startTotalMin) / 60) * hourHeight;
+
+  lineEl.style.top = `${topPx}px`;
+  lineEl.classList.remove("hidden");
+}
+
+// '스케줄 정보' 모달 및 짧은 메모 추가/수정 UI
+function openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey) {
+  const targetItem = state.schedules.find((s) => s.id === targetId);
+  if (!targetItem) return;
+
+  const userName = targetItem.user === "A" ? state.profiles.A : state.profiles.B;
+  const userBadgeClass = targetItem.user === "A" ? "user-a" : "user-b";
+  const typeLabel = targetItem.weekKey
+    ? `${startLabel}~${endLabel} 주간에만 등록된 일정`
+    : "매주 고정 일정";
+  const currentMemo = targetItem.memo || "";
+  const hasMemo = currentMemo.trim() !== "";
+
+  const infoHtml = `
+    <div class="schedule-info-card">
+      <div class="schedule-info-row">
+        <span class="schedule-info-label">등록자</span>
+        <span class="info-user-badge ${userBadgeClass}">${escapeHtml(userName)}</span>
+      </div>
+      <div class="schedule-info-row">
+        <span class="schedule-info-label">시간대</span>
+        <span class="schedule-info-value">
+          ${SHORT_DAYS[targetItem.day]}요일 ${targetItem.start} ~ ${targetItem.end}
+          <span class="schedule-info-sub">${typeLabel}</span>
+        </span>
+      </div>
+      <div class="schedule-info-row">
+        <span class="schedule-info-label">장소 · 내용</span>
+        <span class="schedule-info-value">${escapeHtml(targetItem.location)}</span>
+      </div>
+
+      <!-- 짧은 메모 표시 & 추가/수정 영역 -->
+      <div class="schedule-info-row schedule-memo-row">
+        <div class="schedule-memo-header">
+          <span class="schedule-info-label">메모</span>
+          <button type="button" id="btn-toggle-memo-edit" class="btn-memo-toggle">
+            ${hasMemo ? "수정" : "+ 메모 추가"}
+          </button>
+        </div>
+        <div id="schedule-memo-display" class="schedule-memo-text ${hasMemo ? "" : "hidden"}">${escapeHtml(currentMemo)}</div>
+        <div id="schedule-memo-editor" class="schedule-memo-editor hidden">
+          <input
+            type="text"
+            id="schedule-memo-input"
+            maxlength="50"
+            value="${escapeHtml(currentMemo)}"
+            placeholder="짧은 메모를 남겨보세요 (최대 50자)"
+            autocomplete="off"
+          />
+          <button type="button" id="btn-save-schedule-memo" class="btn-memo-save">저장</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  openConfirmModal({
+    title: "스케줄 정보",
+    bodyHtml: infoHtml,
+    okText: "삭제하기",
+    onConfirm: () => deleteSchedule(targetId, viewedWeekKey)
+  });
+
+  // 모달 내부 메모 추가/수정 이벤트 연결
+  const btnToggleMemoEdit = document.getElementById("btn-toggle-memo-edit");
+  const memoDisplayEl = document.getElementById("schedule-memo-display");
+  const memoEditorEl = document.getElementById("schedule-memo-editor");
+  const memoInputEl = document.getElementById("schedule-memo-input");
+  const btnSaveMemoEl = document.getElementById("btn-save-schedule-memo");
+
+  if (btnToggleMemoEdit && memoEditorEl && memoInputEl) {
+    btnToggleMemoEdit.addEventListener("click", () => {
+      const isEditing = !memoEditorEl.classList.contains("hidden");
+      if (isEditing) {
+        memoEditorEl.classList.add("hidden");
+        if (memoDisplayEl && memoDisplayEl.textContent.trim() !== "") {
+          memoDisplayEl.classList.remove("hidden");
+        }
+        btnToggleMemoEdit.textContent =
+          memoDisplayEl && memoDisplayEl.textContent.trim() !== "" ? "수정" : "+ 메모 추가";
+      } else {
+        if (memoDisplayEl) memoDisplayEl.classList.add("hidden");
+        memoEditorEl.classList.remove("hidden");
+        btnToggleMemoEdit.textContent = "닫기";
+        memoInputEl.focus();
+      }
+    });
+  }
+
+  const commitMemo = () => {
+    if (!memoInputEl) return;
+    const newMemo = memoInputEl.value.trim();
+    updateScheduleMemo(targetId, newMemo);
+    openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey);
+  };
+
+  if (btnSaveMemoEl) {
+    btnSaveMemoEl.addEventListener("click", commitMemo);
+  }
+
+  if (memoInputEl) {
+    memoInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitMemo();
+      }
+    });
+  }
 }
 
 // ==========================================
