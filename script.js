@@ -551,6 +551,31 @@ function initPresenceTracking() {
 }
 
 // ==========================================
+// 기존 전역 메모(s.memo)를 금주 전용 weeklyMemos로 이관하는 헬퍼
+// ==========================================
+function migrateLegacyMemos(schedules) {
+  if (!Array.isArray(schedules)) return false;
+  const thisWeekKey = formatDateYMD(getWeekDates(0)[0]);
+  let migrated = false;
+
+  for (const item of schedules) {
+    if (!item.weeklyMemos || typeof item.weeklyMemos !== "object") {
+      item.weeklyMemos = {};
+    }
+    if (typeof item.memo === "string" && item.memo.trim() !== "") {
+      const targetWeekKey = item.weekKey || thisWeekKey;
+      if (!item.weeklyMemos[targetWeekKey]) {
+        item.weeklyMemos[targetWeekKey] = item.memo.trim().slice(0, 50);
+      }
+      item.memo = "";
+      migrated = true;
+    }
+  }
+
+  return migrated;
+}
+
+// ==========================================
 // 실시간 Firebase Firestore DB 동기화 핵심 로직
 // ==========================================
 function initDataSync() {
@@ -560,6 +585,7 @@ function initDataSync() {
       const parsed = JSON.parse(saved);
       state.profiles = parsed.profiles || { A: "강쥐", B: "승이" };
       state.schedules = parsed.schedules || [];
+      migrateLegacyMemos(state.schedules);
       if (parsed.cycleConfig) {
         state.cycleConfig = parsed.cycleConfig;
       }
@@ -593,13 +619,24 @@ function initDataSync() {
           if (snapshot.exists()) {
             const data = snapshot.data();
             state.profiles = data.profiles || { A: "강쥐", B: "승이" };
-            state.schedules = data.schedules || [];
+            const loadedSchedules = data.schedules || [];
+            // DB에 기존 방식(s.memo)으로 저장된 메모가 있다면 금주(thisWeekKey)에만 유효하도록 자동 이관
+            const didMigrate = migrateLegacyMemos(loadedSchedules);
+            state.schedules = loadedSchedules;
+
             if (data.cycleConfig) {
               state.cycleConfig = data.cycleConfig;
               if (isSchedulerPage) syncCycleFormInputs();
             }
-            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+            localStorage.setItem(
+              LOCAL_STORAGE_KEY,
+              JSON.stringify({ ...data, schedules: state.schedules })
+            );
             renderAll();
+
+            if (didMigrate) {
+              await saveData();
+            }
           } else {
             await saveData();
           }
@@ -642,6 +679,7 @@ function initDataSync() {
       const parsed = JSON.parse(e.newValue);
       state.profiles = parsed.profiles || { A: "강쥐", B: "승이" };
       state.schedules = parsed.schedules || [];
+      migrateLegacyMemos(state.schedules);
       if (parsed.cycleConfig) {
         state.cycleConfig = parsed.cycleConfig;
         if (isSchedulerPage) syncCycleFormInputs();
@@ -1035,7 +1073,7 @@ function getUpcomingCycles(count = 6) {
 }
 
 // ==========================================
-// 고정 스케줄 & 선택된 주 스케줄 등록/삭제(이전 주 보존)/필터링
+// 고정 스케줄 & 선택된 주 스케줄 등록/삭제/주차별 메모 로직
 // ==========================================
 function timeToMinutes(timeStr) {
   const [h, m] = timeStr.split(":").map(Number);
@@ -1069,7 +1107,6 @@ function handleAddSchedule(mode = "fixed") {
     return;
   }
 
-  // 고정 시간표와 이번 주만 추가 시간표가 시간대가 겹쳐도 자유롭게 추가 가능
   const weekKey = mode === "this_week" ? getViewedWeekKey() : null;
 
   const newEntry = {
@@ -1079,7 +1116,7 @@ function handleAddSchedule(mode = "fixed") {
     start,
     end,
     location,
-    memo: "",
+    weeklyMemos: {},
     weekKey
   };
 
@@ -1099,7 +1136,6 @@ function deleteSchedule(id, viewedWeekKey) {
   if (!target) return;
 
   if (!target.weekKey && viewedWeekKey) {
-    // 현재 주에서 고정 시간표를 삭제해도 이전 주 기록은 남도록 삭제 시작 주만 기록
     target.deletedFromWeekKey = viewedWeekKey;
   } else {
     state.schedules = state.schedules.filter((item) => item.id !== id);
@@ -1109,12 +1145,34 @@ function deleteSchedule(id, viewedWeekKey) {
   renderAll();
 }
 
-function updateScheduleMemo(id, memoText) {
+// 특정 주(viewedWeekKey)에 해당하는 메모만 조회
+function getMemoForWeek(item, viewedWeekKey) {
+  if (!item) return "";
+  if (item.weeklyMemos && typeof item.weeklyMemos === "object") {
+    return item.weeklyMemos[viewedWeekKey] || "";
+  }
+  return "";
+}
+
+// 메모는 항상 추가한 주(viewedWeekKey)에만 저장·유지
+function updateScheduleMemo(id, memoText, viewedWeekKey) {
   const target = state.schedules.find((item) => item.id === id);
-  if (!target) return;
+  if (!target || !viewedWeekKey) return;
 
   saveUndoSnapshot();
-  target.memo = memoText.trim().slice(0, 50);
+
+  if (!target.weeklyMemos || typeof target.weeklyMemos !== "object") {
+    target.weeklyMemos = {};
+  }
+
+  const trimmed = memoText.trim().slice(0, 50);
+  if (trimmed) {
+    target.weeklyMemos[viewedWeekKey] = trimmed;
+  } else {
+    delete target.weeklyMemos[viewedWeekKey];
+  }
+  target.memo = "";
+
   saveData();
   renderAll();
 }
@@ -1398,7 +1456,8 @@ function renderTimetable(weekDates) {
         const heightPx = (durationMin / 60) * hourHeight;
         const blockClass = item.user === "A" ? "block-a" : "block-b";
         const onceClass = item.weekKey ? "block-once" : "";
-        const memoClass = item.memo && item.memo.trim() !== "" ? "has-memo" : "";
+        const weekMemo = getMemoForWeek(item, viewedWeekKey);
+        const memoClass = weekMemo.trim() !== "" ? "has-memo" : "";
 
         return `
           <div
@@ -1419,7 +1478,7 @@ function renderTimetable(weekDates) {
   timetableBodyEl.innerHTML = timeColHtml + daysHtml + timeLineHtml;
   updateCurrentTimeLine(weekDates);
 
-  // 블록 클릭 시 '스케줄 정보' 모달 표시 (인라인 메모 추가/수정 포함)
+  // 블록 클릭 시 '스케줄 정보' 모달 표시 (해당 주 전용 메모 추가/수정 포함)
   timetableBodyEl.querySelectorAll(".tt-block").forEach((block) => {
     block.addEventListener("click", () => {
       const targetId = block.dataset.id;
@@ -1453,7 +1512,7 @@ function updateCurrentTimeLine(precomputedWeekDates = null) {
   lineEl.classList.remove("hidden");
 }
 
-// '스케줄 정보' 모달 및 짧은 메모 추가/수정 UI
+// '스케줄 정보' 모달 및 해당 주 전용 짧은 메모 추가/수정 UI
 function openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey) {
   const targetItem = state.schedules.find((s) => s.id === targetId);
   if (!targetItem) return;
@@ -1463,7 +1522,7 @@ function openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey) {
   const typeLabel = targetItem.weekKey
     ? `${startLabel}~${endLabel} 주간에만 등록된 일정`
     : "매주 고정 일정";
-  const currentMemo = targetItem.memo || "";
+  const currentMemo = getMemoForWeek(targetItem, viewedWeekKey);
   const hasMemo = currentMemo.trim() !== "";
 
   const infoHtml = `
@@ -1484,10 +1543,10 @@ function openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey) {
         <span class="schedule-info-value">${escapeHtml(targetItem.location)}</span>
       </div>
 
-      <!-- 짧은 메모 표시 & 추가/수정 영역 -->
+      <!-- 해당 주에만 유효한 짧은 메모 표시 & 추가/수정 영역 -->
       <div class="schedule-info-row schedule-memo-row">
         <div class="schedule-memo-header">
-          <span class="schedule-info-label">메모</span>
+          <span class="schedule-info-label">&nbsp메모</span>
           <button type="button" id="btn-toggle-memo-edit" class="btn-memo-toggle">
             ${hasMemo ? "수정" : "+ 메모 추가"}
           </button>
@@ -1499,7 +1558,7 @@ function openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey) {
             id="schedule-memo-input"
             maxlength="50"
             value="${escapeHtml(currentMemo)}"
-            placeholder="짧은 메모를 남겨보세요 (최대 50자)"
+            placeholder="이 주에만 남길 짧은 메모 (최대 50자)"
             autocomplete="off"
           />
           <button type="button" id="btn-save-schedule-memo" class="btn-memo-save">저장</button>
@@ -1544,7 +1603,7 @@ function openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey) {
   const commitMemo = () => {
     if (!memoInputEl) return;
     const newMemo = memoInputEl.value.trim();
-    updateScheduleMemo(targetId, newMemo);
+    updateScheduleMemo(targetId, newMemo, viewedWeekKey);
     openScheduleInfoModal(targetId, startLabel, endLabel, viewedWeekKey);
   };
 
